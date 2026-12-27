@@ -6,7 +6,7 @@ Build [OSCAR](https://gitlab.com/CrimsonNape/oscar-sql) as an x86_64 AppImage or
 
 | Script | Result | Build environment |
 |---|---|---|
-| `build-oscar-appimage.sh` | `OSCAR-x86_64.AppImage` | Ubuntu 22.04 container with Qt 6.10.1 (default) |
+| `build-oscar-appimage.sh` | `OSCAR-<version>-x86_64.AppImage` | Ubuntu 22.04 container with Qt 6.10.1 (default) |
 | `build-oscar-rpm.sh` | `oscar-cpap-<version>-1.fc45.x86_64.rpm` | Fedora 45 container with Fedora's native Qt packages |
 
 Both scripts automatically find the latest stable OSCAR version tag on GitLab. They build inside containers, so Qt development libraries and compiler toolchains do not need to be installed on the host.
@@ -17,12 +17,14 @@ Both scripts automatically find the latest stable OSCAR version tag on GitLab. T
 - Git, Bash, and either **Podman** (recommended) or **Docker**.
 - Internet access and enough free disk space for the container image, build dependencies, and source tree.
 
-Install Podman using your distribution's package manager::
+Install Git, Bash, and Podman using the package manager:
 
 ```bash
 # Fedora, RHEL, CentOS Stream, Rocky Linux, and AlmaLinux
 sudo dnf install -y git bash podman
 ```
+
+For Docker, install Docker Engine using your distribution's instructions and ensure your user can access the Docker daemon. The scripts automatically use Podman when available, otherwise Docker.
 
 Check that your container engine is ready:
 
@@ -61,7 +63,7 @@ By default, persistent workspaces and build outputs are stored under `~/src/osca
 ```text
 ~/src/oscar-build/
 ├── appimage/
-│   └── OSCAR-x86_64.AppImage
+│   └── OSCAR-<version>-x86_64.AppImage
 └── rpm/
     └── oscar-cpap-<version>-1.fc45.x86_64.rpm
 ```
@@ -72,11 +74,15 @@ Install the RPM on Fedora 45 with:
 sudo dnf install ~/src/oscar-build/rpm/oscar-cpap-*.rpm
 ```
 
-The AppImage is executable and can be launched directly:
+The AppImage filename includes the OSCAR version. To launch it, use the exact filename created by the build. For example, if the build produced `OSCAR-2.2.0-x86_64.AppImage`:
 
 ```bash
-~/src/oscar-build/appimage/OSCAR-x86_64.AppImage
+cd ~/src/oscar-build/appimage
+chmod +x OSCAR-2.2.0-x86_64.AppImage
+./OSCAR-2.2.0-x86_64.AppImage
 ```
+
+Replace `2.2.0` with the version shown in your actual filename. AppImages can also be launched directly from a file manager after making them executable.
 
 ## Options
 
