@@ -1,68 +1,88 @@
 # OSCAR Linux Builders
 
-Build [OSCAR](https://gitlab.com/CrimsonNape/oscar-sql) as either a self-contained AppImage or a native Fedora RPM.
+Build [OSCAR](https://gitlab.com/CrimsonNape/oscar-sql) as an x86_64 AppImage or a native Fedora RPM.
+
+**Repository:** https://github.com/Zoxjib/OSCAR-Linux-Builders
 
 ## Build scripts
 
-| Script | Output | Build environment |
+| Script | Result | Build environment |
 |---|---|---|
-| `build-oscar-appimage.sh` | `OSCAR-x86_64.AppImage` | Ubuntu 22.04 container with a bundled Qt SDK |
+| `build-oscar-appimage.sh` | `OSCAR-x86_64.AppImage` | Ubuntu 22.04 container with Qt 6.10.1 (default) |
 | `build-oscar-rpm.sh` | `oscar-cpap-<version>-1.fc45.x86_64.rpm` | Fedora 45 container with Fedora's native Qt packages |
 
-Both scripts automatically select the latest stable OSCAR GitLab tag. They build for **x86_64** and keep their source checkouts and build workspaces between runs.
+Both scripts automatically find the latest stable OSCAR version tag on GitLab. They build inside containers, so Qt development libraries and compiler toolchains do not need to be installed on the host.
 
 ## Prerequisites
 
-- A Linux x86_64 system.
-- **Podman** or **Docker** installed and able to run containers. Rootless Podman is supported.
-- Internet access to retrieve the container image, OSCAR source, and build dependencies.
-- Sufficient free disk space for the container image, Qt/build dependencies, and build workspace.
+- A Linux **x86_64** system.
+- Git, Bash, and either **Podman** (recommended) or **Docker**.
+- Internet access and enough free disk space for the container image, build dependencies, and source tree.
 
-No Qt development packages or compiler toolchain are required on the host; the scripts install build dependencies inside their containers.
+Install Podman using your distribution's package manager::
+
+```bash
+# Fedora, RHEL, CentOS Stream, Rocky Linux, and AlmaLinux
+sudo dnf install -y git bash podman
+```
+
+Check that your container engine is ready:
+
+```bash
+podman info
+# Or, if using Docker:
+docker info
+```
 
 ## Usage
 
-Clone this repository and make the scripts executable:
+Clone the repository and enter its directory:
 
 ```bash
-git clone https://github.com/USERNAME/REPOSITORY.git
-cd REPOSITORY
+git clone https://github.com/Zoxjib/OSCAR-Linux-Builders.git
+cd OSCAR-Linux-Builders
 chmod +x build-oscar-appimage.sh build-oscar-rpm.sh
 ```
 
-Build an AppImage:
+Build the AppImage:
 
 ```bash
 ./build-oscar-appimage.sh
 ```
 
-Build a Fedora RPM:
+Build the Fedora RPM:
 
 ```bash
 ./build-oscar-rpm.sh
 ```
 
-By default, the scripts create these directories under `~/src/oscar-build/`:
+## Output
+
+By default, persistent workspaces and build outputs are stored under `~/src/oscar-build/`:
 
 ```text
-appimage/
-rpm/
+~/src/oscar-build/
+├── appimage/
+│   └── OSCAR-x86_64.AppImage
+└── rpm/
+    └── oscar-cpap-<version>-1.fc45.x86_64.rpm
 ```
 
-The generated files are placed in their respective directories:
-
-- `~/src/oscar-build/appimage/OSCAR-x86_64.AppImage`
-- `~/src/oscar-build/rpm/oscar-cpap-<version>-1.fc45.x86_64.rpm`
-
-Install the RPM with:
+Install the RPM on Fedora 45 with:
 
 ```bash
 sudo dnf install ~/src/oscar-build/rpm/oscar-cpap-*.rpm
 ```
 
+The AppImage is executable and can be launched directly:
+
+```bash
+~/src/oscar-build/appimage/OSCAR-x86_64.AppImage
+```
+
 ## Options
 
-By default, both scripts select the latest stable tag matching `MAJOR.MINOR.PATCH`. To build a specific branch or tag, set `REF`:
+By default, each script selects the latest stable tag in `MAJOR.MINOR.PATCH` format. To build a specific tag or branch, set `REF`:
 
 ```bash
 REF=v2.2.0 ./build-oscar-appimage.sh
@@ -75,7 +95,7 @@ The AppImage builder also accepts `QT_VERSION` (default: `6.10.1`):
 QT_VERSION=6.10.1 ./build-oscar-appimage.sh
 ```
 
-To change the common workspace location, set `OSCAR_BUILD_ROOT`. The `appimage` and `rpm` subdirectories are created beneath it:
+To change the common workspace location, set `OSCAR_BUILD_ROOT`. Each script creates its own `appimage` or `rpm` subdirectory beneath it:
 
 ```bash
 OSCAR_BUILD_ROOT="$HOME/Projects/oscar-build" ./build-oscar-appimage.sh
@@ -84,8 +104,8 @@ OSCAR_BUILD_ROOT="$HOME/Projects/oscar-build" ./build-oscar-rpm.sh
 
 ## Notes
 
-- The AppImage builder uses Ubuntu 22.04 and downloads Qt with `aqtinstall`; it packages the application and its Qt dependencies using `linuxdeploy`.
-- The RPM builder uses Fedora 45's native build toolchain and Qt packages. The resulting RPM is currently targeted at Fedora 45 x86_64.
-- The RPM launcher sets `QT_QPA_PLATFORMTHEME=gtk3` so OSCAR's light/dark theme switching works in KDE.
-- Containers are removed automatically after each build. The host-side workspaces and source checkouts remain for subsequent builds.
-- These scripts package OSCAR from its upstream GitLab repository; they do not modify OSCAR's source repository or your personal OSCAR profiles/data.
+- The **AppImage** is built in Ubuntu 22.04 using Qt and `linuxdeploy`; it is intended to run on compatible x86_64 Linux distributions.
+- The **RPM** is built against Fedora 45's native Qt packages and currently targets **Fedora 45 x86_64**. Do not assume it is compatible with other Fedora releases or RPM-based distributions without testing.
+- The RPM launcher sets `QT_QPA_PLATFORMTHEME=gtk3` so OSCAR's light/dark theme switching works under KDE.
+- Containers are removed automatically after each build. Host-side workspaces and source checkouts are retained for subsequent builds.
+- The scripts build from the upstream OSCAR GitLab repository. They do not modify the upstream project or your personal OSCAR profiles and data.
