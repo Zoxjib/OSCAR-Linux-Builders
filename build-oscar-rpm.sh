@@ -1,0 +1,269 @@
+#!/usr/bin/env bash
+# Build a native Fedora 45 x86_64 RPM of OSCAR in a disposable Podman/Docker container.
+# Host requirement: Podman or Docker. No host Qt development packages are required.
+# Usage: ./build-oscar-rpm.sh (automatically selects the latest stable GitLab tag)
+# Override: REF=v2.2.0 ./build-oscar-rpm.sh
+set -Eeuo pipefail
+
+REPO=${REPO:-https://gitlab.com/CrimsonNape/oscar-sql.git}
+REF=${REF:-auto}
+GITLAB_PROJECT_ID=${GITLAB_PROJECT_ID:-CrimsonNape%2Foscar-sql}
+
+if [[ "${1:-}" != "--inside" ]]; then
+    engine=$(command -v podman || command -v docker) || {
+        echo "Install Podman or Docker first." >&2
+        exit 1
+    }
+
+    build_dir="${OSCAR_BUILD_ROOT:-$HOME/src/oscar-build}/rpm"
+    mkdir -p "$build_dir"
+    cp -- "$(readlink -f -- "$0")" "$build_dir/build.sh"
+
+    exec "$engine" run --rm \
+        -v "$build_dir:/work:Z" \
+        -e REPO="$REPO" \
+        -e REF="$REF" \
+        -e GITLAB_PROJECT_ID="$GITLAB_PROJECT_ID" \
+        registry.fedoraproject.org/fedora:45 \
+        bash /work/build.sh --inside
+fi
+
+WORK=${WORK:-/work}
+cd "$WORK"
+export LANG=C.UTF-8
+export LC_ALL=C.UTF-8
+
+if [[ "$(uname -m)" != "x86_64" ]]; then
+    echo "This builder currently supports x86_64 only." >&2
+    exit 1
+fi
+
+# Fedora-native toolchain and Qt modules used by OSCAR, including Bluetooth.
+dnf -y install \
+    ca-certificates curl git gzip tar findutils coreutils sed python3 \
+    gcc gcc-c++ make rpm-build redhat-rpm-config \
+    qt6-qtbase-devel qt6-qtserialport-devel qt6-qtconnectivity-devel qt6-linguist \
+    libX11-devel mesa-libGLU-devel zlib-devel desktop-file-utils
+
+# OSCAR publishes stable versions as Git tags; the GitLab Releases API is empty.
+# Select the highest MAJOR.MINOR.PATCH tag, excluding prereleases by construction.
+if [[ "$REF" == "auto" ]]; then
+    echo "Checking GitLab repository tags for the latest stable OSCAR release..."
+    TAGS_API_URL="https://gitlab.com/api/v4/projects/${GITLAB_PROJECT_ID}/repository/tags"
+    tags_file=$(mktemp)
+    trap 'rm -f -- "${tags_file:-}"' EXIT
+    page=1
+
+    while :; do
+        response=$(curl -fsSL --retry 3 --retry-delay 2 \
+            "${TAGS_API_URL}?per_page=100&order_by=version&sort=desc&page=${page}") || {
+            echo "ERROR: Could not retrieve OSCAR tags from GitLab." >&2
+            exit 1
+        }
+
+        python3 -c '
+import json, re, sys
+items = json.load(sys.stdin)
+if not isinstance(items, list):
+    raise SystemExit("GitLab returned an unexpected tags response")
+pattern = re.compile(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\Z")
+for item in items:
+    tag = item.get("name", "")
+    match = pattern.fullmatch(tag)
+    if match:
+        print(".".join(match.groups()) + "\t" + tag)
+' <<< "$response" >> "$tags_file"
+
+        count=$(python3 -c 'import json,sys; print(len(json.load(sys.stdin)))' <<< "$response")
+        if (( count < 100 )); then
+            break
+        fi
+        page=$((page + 1))
+    done
+
+    REF=$(python3 -c '
+import sys
+candidates = []
+for line in sys.stdin:
+    line = line.rstrip("\n")
+    if not line:
+        continue
+    version, tag = line.split("\t", 1)
+    candidates.append((tuple(int(part) for part in version.split(".")), tag))
+if candidates:
+    print(max(candidates, key=lambda item: item[0])[1])
+' < "$tags_file")
+
+    rm -f -- "$tags_file"
+    trap - EXIT
+    if [[ -z "$REF" ]]; then
+        echo "ERROR: GitLab contains no stable OSCAR tag in MAJOR.MINOR.PATCH format." >&2
+        exit 1
+    fi
+    echo "Latest stable OSCAR release tag: $REF"
+fi
+
+echo "Preparing OSCAR source ref: $REF"
+
+# Keep a local checkout in the persistent workspace, updating it on each run.
+if [[ ! -d src/.git ]]; then
+    rm -rf src
+    git clone "$REPO" src
+fi
+git config --global --add safe.directory "$WORK/src"
+git -C src remote set-url origin "$REPO"
+git -C src fetch --prune --tags origin
+git -C src checkout --force --detach "$REF"
+
+# Use the version declared by OSCAR itself for the RPM Version field.
+VERSION=$(sed -nE 's/^#define VERSION "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' src/oscar/VERSION | head -n 1)
+if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "ERROR: OSCAR's oscar/VERSION is not a stable MAJOR.MINOR.PATCH version." >&2
+    exit 1
+fi
+
+GIT_REVISION=$(git -C src rev-parse --short=12 "$REF")
+
+# Create a clean source snapshot for rpmbuild. Preserve Git version metadata even
+# though the source RPM tarball intentionally does not contain the .git directory.
+SOURCE_TOP="$WORK/source-export"
+SOURCE_DIR="$SOURCE_TOP/oscar-cpap-$VERSION"
+RPM_TOP="$WORK/rpmbuild"
+rm -rf -- "$SOURCE_TOP"
+mkdir -p "$SOURCE_TOP" "$RPM_TOP/BUILD" "$RPM_TOP/BUILDROOT" \
+    "$RPM_TOP/RPMS" "$RPM_TOP/SOURCES" "$RPM_TOP/SPECS" "$RPM_TOP/SRPMS"
+
+git -C src archive --format=tar --prefix="oscar-cpap-$VERSION/" "$REF" \
+    | tar -xf - -C "$SOURCE_TOP"
+
+cat > "$SOURCE_DIR/oscar/git_info.h" <<GITINFO_HERE
+// Generated by build-oscar-rpm.sh
+#define GIT_REVISION "$GIT_REVISION"
+#define GIT_TAG "$REF"
+GITINFO_HERE
+
+# In a release tarball there is no .git directory; do not let the upstream
+# git-info helper overwrite the generated version metadata with empty values.
+python3 - "$SOURCE_DIR/oscar/update_gitinfo.sh" <<'PYTHON_PATCH'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text()
+needle = "git rev-parse --git-dir &>/dev/null"
+if needle not in s:
+    raise SystemExit(f"Expected Git check not found in {p}")
+s = s.replace(needle, "git rev-parse --git-dir &>/dev/null || exit 0", 1)
+p.write_text(s)
+PYTHON_PATCH
+
+# Remove upstream warning-as-error flags, matching the proven AppImage build.
+sed -i -E 's/-Werror([[:space:]]|$)/\1/g' "$SOURCE_DIR/oscar/oscar.pro"
+
+mkdir -p "$RPM_TOP/SOURCES"
+tar -C "$SOURCE_TOP" -czf "$RPM_TOP/SOURCES/oscar-cpap-$VERSION.tar.gz" "oscar-cpap-$VERSION"
+
+cat > "$RPM_TOP/SPECS/oscar-cpap.spec" <<SPEC_FILE
+# This is a Release build without debug symbols. Do not generate empty
+# debuginfo/debugsource subpackages (Fedora's default RPM macros expect them).
+%global debug_package %{nil}
+
+Name:           oscar-cpap
+Version:        $VERSION
+Release:        1%{?dist}
+Summary:        Open Source CPAP Analysis Reporter
+License:        GPL-3.0-only
+URL:            https://gitlab.com/CrimsonNape/oscar-sql
+Source0:        %{name}-%{version}.tar.gz
+BuildArch:      x86_64
+
+BuildRequires:  gcc-c++
+BuildRequires:  make
+BuildRequires:  redhat-rpm-config
+BuildRequires:  qt6-qtbase-devel >= 6.10
+BuildRequires:  qt6-qtserialport-devel
+BuildRequires:  qt6-qtconnectivity-devel
+BuildRequires:  qt6-linguist
+BuildRequires:  libX11-devel
+BuildRequires:  mesa-libGLU-devel
+BuildRequires:  zlib-devel
+BuildRequires:  python3
+BuildRequires:  desktop-file-utils
+
+# Qt SQL drivers and platform plugins are loaded dynamically, so make the
+# required system Qt runtime packages explicit in addition to ELF auto-deps.
+Requires:       qt6-qtbase
+Requires:       qt6-qtbase-gui
+Requires:       qt6-qtserialport
+Requires:       qt6-qtconnectivity
+
+%description
+OSCAR is an open-source application for reviewing and reporting CPAP,
+ASV and oximetry data.
+
+%prep
+%autosetup -n %{name}-%{version}
+
+%build
+mkdir -p build
+cd build
+qmake6 CONFIG-=debug CONFIG+=release ../OSCAR_QT.pro
+%make_build
+
+%install
+rm -rf %{buildroot}
+install -d %{buildroot}%{_libexecdir}/oscar
+install -d %{buildroot}%{_bindir}
+install -d %{buildroot}%{_datadir}/applications
+install -d %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
+
+install -m 0755 build/oscar/OSCAR20 %{buildroot}%{_libexecdir}/oscar/OSCAR20
+cp -a build/oscar/Html build/oscar/Translations %{buildroot}%{_libexecdir}/oscar/
+
+# Keep the executable and its companion resource directories together; the
+# small /usr/bin launcher provides the normal command name for desktop use.
+cat > %{buildroot}%{_bindir}/OSCAR20 <<'LAUNCHER'
+#!/bin/sh
+# Ensure OSCAR can change its colour scheme when running under KDE.
+export QT_QPA_PLATFORMTHEME=gtk3
+exec /usr/libexec/oscar/OSCAR20 "\$@"
+LAUNCHER
+chmod 0755 %{buildroot}%{_bindir}/OSCAR20
+
+sed -e 's|^Icon=.*|Icon=OSCAR20|' \
+    -e 's|^Categories=.*|Categories=Education;|' \
+    Building/Linux/OSCAR20.desktop \
+    > %{buildroot}%{_datadir}/applications/OSCAR20.desktop
+install -m 0644 Building/Linux/OSCAR20.svg \
+    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/OSCAR20.svg
+
+desktop-file-validate %{buildroot}%{_datadir}/applications/OSCAR20.desktop
+
+%files
+%license COPYING
+%{_bindir}/OSCAR20
+%{_libexecdir}/oscar/
+%{_datadir}/applications/OSCAR20.desktop
+%{_datadir}/icons/hicolor/scalable/apps/OSCAR20.svg
+
+%changelog
+* Sat Dec 26 2026 OSCAR RPM Builder <noreply@example.invalid> - $VERSION-1
+- Automated Fedora RPM build from upstream stable release.
+SPEC_FILE
+
+# Remove stale RPMs so a failed run cannot be mistaken for a fresh package.
+rm -f -- "$RPM_TOP/RPMS/x86_64/oscar-cpap-"*.rpm
+rm -f -- "$WORK"/oscar-cpap-*.rpm
+
+rpmbuild -bb "$RPM_TOP/SPECS/oscar-cpap.spec" --define "_topdir $RPM_TOP"
+
+RPM_FILE=$(find "$RPM_TOP/RPMS" -type f -name "oscar-cpap-$VERSION-*.rpm" \
+    ! -name '*debuginfo*' ! -name '*debugsource*' -print -quit)
+if [[ -z "$RPM_FILE" || ! -s "$RPM_FILE" ]]; then
+    echo "ERROR: rpmbuild did not produce the expected oscar-cpap RPM." >&2
+    exit 1
+fi
+
+cp -- "$RPM_FILE" "$WORK/"
+RPM_FILE="$WORK/$(basename -- "$RPM_FILE")"
+rpm -qp --qf 'Package: %{NAME}\nVersion: %{VERSION}-%{RELEASE}\nArchitecture: %{ARCH}\n' "$RPM_FILE"
+echo "Done: $RPM_FILE"
