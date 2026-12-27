@@ -194,7 +194,9 @@ rsvg-convert --width=256 --height=256 \
     --output=AppDir/OSCAR20.png src/Building/Linux/OSCAR20.svg
 
 export APPIMAGE_EXTRACT_AND_RUN=1  # The container does not provide FUSE.
-export LDAI_OUTPUT=OSCAR-x86_64.AppImage
+APP_VERSION=$(git -C src describe --tags --always HEAD)
+APP_VERSION="${APP_VERSION#v}"
+export LDAI_OUTPUT="OSCAR-${APP_VERSION}-x86_64.AppImage"
 # The workspace survives between container runs; remove any previous output so
 # a failed packaging run cannot be mistaken for a successful old AppImage.
 rm -f -- "$LDAI_OUTPUT"
