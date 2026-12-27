@@ -2,8 +2,6 @@
 
 Build [OSCAR](https://gitlab.com/CrimsonNape/oscar-sql) as an x86_64 AppImage or a native Fedora RPM.
 
-**Repository:** https://github.com/Zoxjib/OSCAR-Linux-Builders
-
 ## Build scripts
 
 | Script | Result | Build environment |
